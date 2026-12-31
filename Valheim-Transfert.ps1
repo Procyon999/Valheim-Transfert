@@ -115,16 +115,36 @@ function Assert-JeuFerme {
     }
 }
 
-# Mondes complets (.fwl + .db) d'un dossier, sans les sauvegardes automatiques du jeu.
+# Date de la dernière sauvegarde complète d'un monde Valheim 1.0, ou rien si le dossier n'en est pas un.
+# Un monde 1.0 est un dossier : des .chunk, plus _main.N.fwl2/.db2/.chunks/.ok (N augmente à chaque sauvegarde).
+function Get-DateMonde([string]$Chemin) {
+    $dates = foreach ($ok in Get-ChildItem -LiteralPath $Chemin -File | Where-Object { $_.Name -match '^_main\.\d+\.ok$' }) {
+        $base = Join-Path $Chemin $ok.BaseName
+        $manquants = @('.fwl2', '.db2', '.chunks' | Where-Object { -not (Test-Path -LiteralPath ($base + $_)) })
+        if (-not $manquants) { (Get-Item -LiteralPath ($base + '.db2')).LastWriteTime }
+    }
+    $dates | Sort-Object -Descending | Select-Object -First 1
+}
+
+# Mondes complets d'un dossier, sans les sauvegardes automatiques du jeu.
 function Get-Mondes([string]$Chemin, [string]$Origine) {
     if (-not (Test-Path -LiteralPath $Chemin)) { return }
+    # Valheim 1.0 et suivants : un dossier par monde.
+    foreach ($d in Get-ChildItem -LiteralPath $Chemin -Directory) {
+        if ($d.Name -match '_backup_|^_transfert_en_cours_') { continue }
+        $date = Get-DateMonde $d.FullName
+        if ($date) {
+            [pscustomobject]@{ Nom = $d.Name; Dossier = $Chemin; Origine = $Origine; Date = $date; Elements = @($d.Name) }
+        }
+    }
+    # Avant la 1.0 : deux fichiers par monde.
     foreach ($fwl in Get-ChildItem -LiteralPath $Chemin -File | Where-Object { $_.Extension -eq '.fwl' }) {
-        if ($fwl.BaseName -match '_backup_') { continue }
-        $db = Join-Path $Chemin ($fwl.BaseName + '.db')
-        if (-not (Test-Path -LiteralPath $db)) { continue }
+        $nom = $fwl.BaseName
+        $db = Join-Path $Chemin ($nom + '.db')
+        if ($nom -match '_backup_' -or -not (Test-Path -LiteralPath $db)) { continue }
         [pscustomobject]@{
-            Nom = $fwl.BaseName; Dossier = $Chemin; Origine = $Origine
-            Date = (Get-Item -LiteralPath $db).LastWriteTime
+            Nom = $nom; Dossier = $Chemin; Origine = "$Origine, ancien format"
+            Date = (Get-Item -LiteralPath $db).LastWriteTime; Elements = @("$nom.fwl", "$nom.db")
         }
     }
 }
@@ -177,38 +197,75 @@ function Select-DossierPartage([string]$Libelle) {
     return $rep
 }
 
-# Copie .fwl et .db. L'ancienne version de destination est d'abord mise de côté.
+# Renommage en une seule opération : tout ou rien. Move-Item, lui, peut laisser un dossier à moitié
+# déplacé si un fichier est verrouillé.
+function Move-EnBloc([string]$De, [string]$Vers) {
+    if ([IO.Directory]::Exists($De)) { [IO.Directory]::Move($De, $Vers) } else { [IO.File]::Move($De, $Vers) }
+}
+
+# Copie un monde, quel que soit son format. L'ancienne version de destination est mise de côté.
 function Copy-Monde($Source, [string]$Destination, [string]$DossierAnciens) {
-    if (-not (Test-Path -LiteralPath $Destination)) {
-        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    }
     $nom = $Source.Nom
-    $exts = '.fwl', '.db'
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
 
-    # Copie sous un nom temporaire et contrôle, avant de toucher à l'existant.
-    foreach ($ext in $exts) {
-        $de  = Join-Path $Source.Dossier ($nom + $ext)
-        $tmp = Join-Path $Destination ($nom + $ext + '.tmp')
-        Copy-Item -LiteralPath $de -Destination $tmp -Force
-        if ((Get-FileHash -LiteralPath $de).Hash -ne (Get-FileHash -LiteralPath $tmp).Hash) {
-            throw "La copie de $nom$ext est corrompue. L'ancienne version n'a pas été modifiée."
+    # Copie dans un dossier provisoire et contrôle, avant de toucher à l'existant.
+    $provisoire = Join-Path $Destination "_transfert_en_cours_$nom"
+    if (Test-Path -LiteralPath $provisoire) { Remove-Item -LiteralPath $provisoire -Recurse -Force }
+    New-Item -ItemType Directory -Path $provisoire | Out-Null
+    try {
+        foreach ($element in $Source.Elements) {
+            $origine = Join-Path $Source.Dossier $element
+            $cible = Join-Path $provisoire $element
+            if (Test-Path -LiteralPath $origine -PathType Container) {
+                New-Item -ItemType Directory -Path $cible | Out-Null
+                # cacheMinimap* : cache que le jeu recrée tout seul.
+                $fichiers = @(Get-ChildItem -LiteralPath $origine -File -Force | Where-Object { $_.Name -notlike 'cacheMinimap*' })
+            }
+            else {
+                $fichiers = @(Get-Item -LiteralPath $origine)
+                $cible = $provisoire
+            }
+            foreach ($f in $fichiers) {
+                $copie = Join-Path $cible $f.Name
+                Copy-Item -LiteralPath $f.FullName -Destination $copie -Force
+                if ((Get-FileHash -LiteralPath $f.FullName).Hash -ne (Get-FileHash -LiteralPath $copie).Hash) {
+                    throw "La copie de $($f.Name) est corrompue. L'ancienne version n'a pas été modifiée."
+                }
+            }
         }
-    }
 
-    $existants = @($exts | ForEach-Object { Join-Path $Destination ($nom + $_) } | Where-Object { Test-Path -LiteralPath $_ })
-    if ($existants) {
+        # Tout ce qui porte ce nom est mis de côté, dans les deux formats, pour que le jeu ne les confonde pas.
+        $existants = @($nom, "$nom.fwl", "$nom.db", "$nom.fwl.old", "$nom.db.old" |
+            Where-Object { Test-Path -LiteralPath (Join-Path $Destination $_) })
         $parent = Join-Path $DossierAnciens $nom
         $garde = Join-Path $parent (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff')
-        New-Item -ItemType Directory -Path $garde -Force | Out-Null
-        foreach ($f in $existants) { Copy-Item -LiteralPath $f -Destination $garde }
+        if ($existants) { New-Item -ItemType Directory -Path $garde -Force | Out-Null }
+        $deplaces = @(); $installes = @()
+        try {
+            foreach ($e in $existants) {
+                Move-EnBloc (Join-Path $Destination $e) (Join-Path $garde $e)
+                $deplaces += $e
+            }
+            foreach ($e in $Source.Elements) {
+                Move-EnBloc (Join-Path $provisoire $e) (Join-Path $Destination $e)
+                $installes += $e
+            }
+        }
+        catch {
+            # Retour à l'état de départ.
+            foreach ($e in $installes) { Remove-Item -LiteralPath (Join-Path $Destination $e) -Recurse -Force }
+            foreach ($e in $deplaces) { Move-EnBloc (Join-Path $garde $e) (Join-Path $Destination $e) }
+            throw
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $provisoire -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($existants) {
         Write-Host "Ancienne version conservée dans : $garde"
         Get-ChildItem -LiteralPath $parent -Directory | Sort-Object Name -Descending |
             Select-Object -Skip $NbSauvegardes | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
-    }
-
-    foreach ($ext in $exts) {
-        $final = Join-Path $Destination ($nom + $ext)
-        Move-Item -LiteralPath "$final.tmp" -Destination $final -Force
     }
 }
 
@@ -237,7 +294,7 @@ try {
     $MondesLocaux = Join-Path $RacineValheim 'worlds_local'
     if ($Mode -eq 'Export') {
         $liste = @(Get-Mondes $MondesLocaux 'Local') + @(Get-MondesCloud)
-        if (-not $liste) { throw "Aucun monde trouvé sur ce PC (ni dans $MondesLocaux, ni dans le Steam Cloud)." }
+        if (-not $liste) { throw "Aucun monde trouvé sur ce PC (ni dans $MondesLocaux, ni dans le Steam Cloud). Si vous jouez chez un ami, le monde est sur le PC de l'hôte : c'est à l'hôte de faire la sauvegarde." }
         $source = Select-Monde $liste
         $partage = Select-DossierPartage 'Où copier le monde ?'
         $destination = $partage
@@ -246,9 +303,14 @@ try {
     else {
         $partage = Select-DossierPartage 'Où se trouve la sauvegarde à récupérer ?'
         if (-not (Test-Path -LiteralPath $partage)) { throw "Emplacement introuvable : $partage" }
-        # Un fichier .db ou .fwl a été indiqué : on prend ce monde-là dans son dossier.
+        # Un fichier a été indiqué : ancien format, on prend ce monde ; sinon on continue avec son dossier.
         if (Test-Path -LiteralPath $partage -PathType Leaf) {
-            $Monde = [IO.Path]::GetFileNameWithoutExtension($partage)
+            if ($partage -match '\.(fwl|db)$') { $Monde = [IO.Path]::GetFileNameWithoutExtension($partage) }
+            $partage = Split-Path -Parent $partage
+        }
+        # Le dossier d'un monde 1.0 a été indiqué directement.
+        if (Get-DateMonde $partage) {
+            $Monde = Split-Path -Leaf $partage
             $partage = Split-Path -Parent $partage
         }
         $partage = (Get-Item -LiteralPath $partage).FullName.TrimEnd('\')
@@ -259,7 +321,7 @@ try {
             $liste = @(Get-ChildItem -LiteralPath $partage -Directory -Recurse -Depth 4 -ErrorAction SilentlyContinue |
                 ForEach-Object { Get-Mondes $_.FullName $_.FullName.Substring($partage.Length).TrimStart('\') })
         }
-        if (-not $liste) { throw "Aucun monde complet (.fwl + .db) dans $partage ni dans ses sous-dossiers." }
+        if (-not $liste) { throw "Aucun monde Valheim complet dans $partage ni dans ses sous-dossiers." }
         $source = Select-Monde $liste
         $destination = $MondesLocaux
         $anciens = Join-Path $RacineValheim 'anciennes_versions_transfert'
@@ -273,9 +335,9 @@ try {
     Write-Host "De    : $($source.Dossier)"
     Write-Host "Vers  : $destination"
 
-    $dbDest = Join-Path $destination ($source.Nom + '.db')
-    if (Test-Path -LiteralPath $dbDest) {
-        $dateDest = (Get-Item -LiteralPath $dbDest).LastWriteTime
+    $enPlace = Get-Mondes $destination '' | Where-Object { $_.Nom -eq $source.Nom } | Sort-Object Date -Descending | Select-Object -First 1
+    if ($enPlace) {
+        $dateDest = $enPlace.Date
         # Marge de 2 s : certains disques arrondissent les dates.
         if ($dateDest -gt $source.Date.AddSeconds(2)) {
             Write-Host ("`nATTENTION : la version de destination est PLUS RÉCENTE ({0:dd/MM/yyyy HH:mm}) que celle à copier ({1:dd/MM/yyyy HH:mm})." -f $dateDest, $source.Date) -ForegroundColor Red

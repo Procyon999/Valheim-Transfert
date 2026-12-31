@@ -24,6 +24,13 @@ Pour l'emplacement : Entrée accepte le chemin proposé, `P` ouvre une fenêtre 
 
 Le plus simple à plusieurs est un dossier synchronisé (OneDrive, Google Drive, Dropbox...) partagé entre les hôtes.
 
+## Mondes pris en charge
+
+- **Valheim 1.0 et suivants** : chaque monde est un dossier (`_main.N.fwl2`, `_main.N.db2`, fichiers `.chunk`...). Il se copie toujours en entier.
+- **Avant la 1.0** : un fichier `.fwl` et un fichier `.db`.
+
+Les mondes sont cherchés en local (`worlds_local`) et dans le Steam Cloud. Si vous jouez chez un ami, le monde se trouve sur le PC de l'hôte : c'est à l'hôte de le sauvegarder.
+
 ## Dossier Valheim
 
 L'outil cherche la version Steam dans toutes les bibliothèques Steam du PC. S'il ne trouve pas Valheim, il demande le chemin du dossier `Valheim`.
