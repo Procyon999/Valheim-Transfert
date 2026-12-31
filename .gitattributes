@@ -1,0 +1,3 @@
+# -text : fichiers stockés tels quels, pour que le ZIP de GitHub garde les fins de ligne Windows
+*.bat -text
+*.ps1 -text
