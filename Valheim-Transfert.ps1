@@ -5,19 +5,108 @@ param(
     [ValidateSet('', 'Export', 'Import')][string]$Mode = '',
     [string]$Monde = '',
     [string]$Dossier = '',
+    [string]$Valheim = '',   # dossier Valheim à utiliser au lieu de la détection automatique
     [switch]$Oui   # répond oui à toutes les confirmations
 )
 
 $ErrorActionPreference = 'Stop'
 $NbSauvegardes = 10
 
-$RacineValheim = Join-Path $env:USERPROFILE 'AppData\LocalLow\IronGate\Valheim'
-$MondesLocaux  = Join-Path $RacineValheim 'worlds_local'
-$FichierConfig = Join-Path $env:USERPROFILE '.valheim-transfert.txt'
+# Dossier où la version Steam enregistre les mondes (différent du dossier d'installation du jeu).
+$RacineStandard = Join-Path $env:USERPROFILE 'AppData\LocalLow\IronGate\Valheim'
+# Ligne 1 : dernier emplacement de sauvegarde. Ligne 2 : dossier Valheim choisi à la main.
+$FichierConfig  = Join-Path $env:USERPROFILE '.valheim-transfert.txt'
 
 function Confirm-Choix([string]$Question) {
     if ($Oui) { return $true }
     return (Read-Host "$Question (o/n)") -match '^\s*[oOyY]'
+}
+
+function Get-Config([int]$Ligne) {
+    if (Test-Path -LiteralPath $FichierConfig) { return @(Get-Content -LiteralPath $FichierConfig -Encoding UTF8)[$Ligne] }
+}
+
+function Set-Config([int]$Ligne, [string]$Valeur) {
+    $lignes = @("$(Get-Config 0)", "$(Get-Config 1)")
+    $lignes[$Ligne] = $Valeur
+    Set-Content -LiteralPath $FichierConfig -Value $lignes -Encoding UTF8
+}
+
+function Get-DossierSteam {
+    (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+}
+
+# Dossier d'installation du jeu, cherché dans toutes les bibliothèques Steam.
+function Get-InstallationSteam {
+    $steam = Get-DossierSteam
+    if (-not $steam) { return }
+    $bibliotheques = @($steam)
+    $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        $bibliotheques += Get-Content -LiteralPath $vdf -Encoding UTF8 |
+            Where-Object { $_ -match '^\s*"path"\s+"(.+)"' } | ForEach-Object { $Matches[1] -replace '\\\\', '\' }
+    }
+    foreach ($b in $bibliotheques) {
+        # Combine et File.Exists : pas d'erreur si le disque d'une bibliothèque est débranché.
+        $jeu = [IO.Path]::Combine($b, 'steamapps\common\Valheim')
+        if ([IO.File]::Exists([IO.Path]::Combine($jeu, 'valheim.exe'))) { return [IO.Path]::GetFullPath($jeu) }
+    }
+}
+
+function Read-Chemin([string]$Question, [string]$Titre) {
+    $rep = "$(Read-Host $Question)".Trim().Trim('"')
+    if ($rep -ne 'p') { return $rep }
+    Add-Type -AssemblyName System.Windows.Forms
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = $Titre
+    if ($dlg.ShowDialog() -ne 'OK') { throw 'Aucun dossier choisi.' }
+    return $dlg.SelectedPath
+}
+
+# Transforme le dossier indiqué en dossier contenant (ou devant contenir) worlds_local.
+function Resolve-DossierValheim([string]$Chemin) {
+    if (-not (Test-Path -LiteralPath $Chemin -PathType Container)) { throw "Dossier introuvable : $Chemin" }
+    $Chemin = (Get-Item -LiteralPath $Chemin).FullName.TrimEnd('\')
+    if ((Split-Path -Leaf $Chemin) -eq 'worlds_local') { return (Split-Path -Parent $Chemin) }
+    if (Test-Path -LiteralPath (Join-Path $Chemin 'worlds_local')) { return $Chemin }
+    foreach ($exe in 'valheim.exe', 'valheim_server.exe') {
+        if (Test-Path -LiteralPath (Join-Path $Chemin $exe)) {
+            Write-Host "C'est le dossier d'installation du jeu. Valheim enregistre ses mondes ailleurs, dans :" -ForegroundColor Yellow
+            Write-Host "  $RacineStandard" -ForegroundColor Yellow
+            return $RacineStandard
+        }
+    }
+    Write-Host "Ce dossier ne contient ni le jeu, ni de sous-dossier worlds_local : $Chemin" -ForegroundColor Yellow
+    if (Confirm-Choix 'L''utiliser quand même ?') { return $Chemin }
+    throw 'Dossier refusé.'
+}
+
+function Read-DossierValheim {
+    while ($true) {
+        $rep = Read-Chemin 'Chemin du dossier "Valheim" (P = parcourir, Entrée = abandonner)' 'Choisissez le dossier Valheim'
+        if (-not $rep) { throw 'Aucun dossier Valheim indiqué.' }
+        try { $choix = Resolve-DossierValheim $rep }
+        catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; continue }
+        Set-Config 1 $choix
+        return $choix
+    }
+}
+
+# Ordre : paramètre, dossier choisi précédemment, version Steam, puis question à l'utilisateur.
+function Find-DossierValheim {
+    if ($Valheim) { return Resolve-DossierValheim $Valheim }
+    $retenu = Get-Config 1
+    if ($retenu) {
+        if (($retenu -eq $RacineStandard) -or (Test-Path -LiteralPath $retenu)) { return $retenu }
+        Write-Host "Le dossier Valheim choisi précédemment est introuvable : $retenu" -ForegroundColor Yellow
+    }
+    $jeu = Get-InstallationSteam
+    if ($jeu) { Write-Host "Valheim (Steam) : $jeu" }
+    if ($jeu -or (Test-Path -LiteralPath $RacineStandard)) { return $RacineStandard }
+    if ($Oui) { throw 'Valheim est introuvable sur ce PC. Indiquez son dossier avec -Valheim.' }
+    Write-Host "`
+Valheim est introuvable sur ce PC (ni version Steam, ni dossier de sauvegarde)." -ForegroundColor Yellow
+    return Read-DossierValheim
 }
 
 function Assert-JeuFerme {
@@ -42,7 +131,7 @@ function Get-Mondes([string]$Chemin, [string]$Origine) {
 
 # Mondes enregistrés dans le Steam Cloud (892970 = identifiant Steam de Valheim).
 function Get-MondesCloud {
-    $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    $steam = Get-DossierSteam
     if (-not $steam) { return }
     $userdata = Join-Path $steam 'userdata'
     if (-not (Test-Path -LiteralPath $userdata)) { return }
@@ -75,10 +164,7 @@ function Select-Monde($Liste) {
 function Select-DossierPartage([string]$Libelle) {
     if ($Dossier) { return $Dossier }
     # Proposition : dernier dossier utilisé, sinon OneDrive personnel (jamais le professionnel), sinon Documents.
-    $propose = $null
-    if (Test-Path -LiteralPath $FichierConfig) {
-        $propose = Get-Content -LiteralPath $FichierConfig -Encoding UTF8 -TotalCount 1
-    }
+    $propose = Get-Config 0
     if (-not $propose) {
         $base = [Environment]::GetFolderPath('MyDocuments')
         if ($env:OneDriveConsumer -and (Test-Path -LiteralPath $env:OneDriveConsumer)) { $base = $env:OneDriveConsumer }
@@ -86,16 +172,9 @@ function Select-DossierPartage([string]$Libelle) {
     }
     Write-Host "`n$Libelle"
     Write-Host "Chemin proposé : $propose"
-    $rep = Read-Host 'Entrée = accepter, P = parcourir, ou tapez un autre chemin'
+    $rep = Read-Chemin 'Entrée = accepter, P = parcourir, ou tapez un autre chemin' $Libelle
     if (-not $rep) { return $propose }
-    if ($rep.Trim() -eq 'p') {
-        Add-Type -AssemblyName System.Windows.Forms
-        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = $Libelle
-        if ($dlg.ShowDialog() -ne 'OK') { throw 'Aucun dossier choisi.' }
-        return $dlg.SelectedPath
-    }
-    return $rep.Trim().Trim('"')
+    return $rep
 }
 
 # Copie .fwl et .db. L'ancienne version de destination est d'abord mise de côté.
@@ -137,17 +216,25 @@ try {
     Write-Host '=== Transfert de monde Valheim ===' -ForegroundColor Cyan
     Write-Host "Session Windows : $env:USERPROFILE"
     Assert-JeuFerme
+    $RacineValheim = Find-DossierValheim
+    Write-Host "Dossier des mondes : $(Join-Path $RacineValheim 'worlds_local')"
 
-    if (-not $Mode) {
+    while (-not $Mode) {
         Write-Host "`n  1. SAUVEGARDER : copier mon monde de Valheim vers un autre emplacement"
         Write-Host '  2. RÉCUPÉRER   : copier une sauvegarde vers le dossier Valheim de cette session'
+        Write-Host '  3. Changer le dossier Valheim'
         switch (Read-Host 'Votre choix') {
             '1' { $Mode = 'Export' }
             '2' { $Mode = 'Import' }
+            '3' {
+                $RacineValheim = Read-DossierValheim
+                Write-Host "Dossier des mondes : $(Join-Path $RacineValheim 'worlds_local')"
+            }
             default { throw 'Choix invalide.' }
         }
     }
 
+    $MondesLocaux = Join-Path $RacineValheim 'worlds_local'
     if ($Mode -eq 'Export') {
         $liste = @(Get-Mondes $MondesLocaux 'Local') + @(Get-MondesCloud)
         if (-not $liste) { throw "Aucun monde trouvé sur ce PC (ni dans $MondesLocaux, ni dans le Steam Cloud)." }
@@ -199,7 +286,7 @@ try {
 
     Assert-JeuFerme
     Copy-Monde $source $destination $anciens
-    Set-Content -LiteralPath $FichierConfig -Value $partage -Encoding UTF8
+    Set-Config 0 $partage
 
     Write-Host "`nTerminé : copie vérifiée." -ForegroundColor Green
     if ($Mode -eq 'Export') { Write-Host 'Attendez la fin de la synchronisation (OneDrive, Drive...) avant d''éteindre le PC.' }

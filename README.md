@@ -18,10 +18,17 @@ Fermez Valheim, lancez l'outil, puis choisissez :
 
 - **1. SAUVEGARDER** : copie un monde de ce PC vers un autre emplacement (dossier partagé, clé USB...). À faire après avoir hébergé.
 - **2. RÉCUPÉRER** : copie une sauvegarde vers le dossier Valheim de la session Windows en cours. À faire avant d'héberger.
+- **3. Changer le dossier Valheim** : utile pour une installation particulière. Le choix est mémorisé.
 
 Pour l'emplacement : Entrée accepte le chemin proposé, `P` ouvre une fenêtre pour parcourir, ou tapez un autre chemin.
 
 Le plus simple à plusieurs est un dossier synchronisé (OneDrive, Google Drive, Dropbox...) partagé entre les hôtes.
+
+## Dossier Valheim
+
+L'outil cherche la version Steam dans toutes les bibliothèques Steam du PC. S'il ne trouve pas Valheim, il demande le chemin du dossier `Valheim`.
+
+Valheim n'enregistre pas ses mondes dans son dossier d'installation, mais dans `C:\Users\<vous>\AppData\LocalLow\IronGate\Valheim\worlds_local`. Si vous indiquez le dossier d'installation, l'outil utilise donc automatiquement ce dossier-là.
 
 ## Protections
 
@@ -34,7 +41,7 @@ Le plus simple à plusieurs est un dossier synchronisé (OneDrive, Google Drive,
 
 - Un seul hôte à la fois : deux progressions séparées ne peuvent pas être fusionnées.
 - Le monde récupéré est toujours placé en local (`worlds_local`), pas dans le Steam Cloud.
-- Un serveur dédié utilisant un dossier personnalisé (`-savedir`) n'est pas détecté.
+- Un serveur dédié utilisant un dossier personnalisé (`-savedir`) n'est pas détecté : indiquez ce dossier avec le choix 3.
 - Les personnages ne sont pas copiés : chaque joueur garde le sien sur son PC.
 
 ## En ligne de commande
@@ -43,5 +50,7 @@ Le plus simple à plusieurs est un dossier synchronisé (OneDrive, Google Drive,
 .\Valheim-Transfert.bat -Mode Export -Monde MonMonde -Dossier "D:\Partage"
 .\Valheim-Transfert.bat -Mode Import -Monde MonMonde -Dossier "D:\Partage"
 ```
+
+Ajoutez `-Valheim "D:\MonDossier\Valheim"` pour imposer le dossier Valheim.
 
 Ajoutez `-Oui` pour ne pas avoir de confirmation, y compris si la version remplacée est plus récente.
